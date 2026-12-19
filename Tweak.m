@@ -10,11 +10,21 @@
 //   4) 颜色比较先比指针（本来就是同一个 blackColor 单例）再退化为 CGColor 比较；
 //   5) 空格键判定用 UTF-8 前缀比较，省掉 NSString 比较开销；
 //   6) 符号、类、方法实现在构造函数里一次解析，运行期不再出现 NSString 查找。
+//  发布整理：遍历深度 / 宽度 / 重扫时延等阈值提为具名常量；Release 构建关调试；
+//  候选键盘为空时显式跳过写底色，不做行为改动。
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <string.h>
+
+// 遍历 / 判定阈值
+static const int OKLabelDepthMax = 4;      // 子树含 UILabel 的最大递归深度
+static const int OKPaintDepthMax = 6;      // 涂黑后序遍历的最大递归深度
+static const CGFloat OKSpaceMinWidth = 100.0; // 宽体模糊键的最小宽度
+static const NSUInteger OKNameMaxLen = 32; // 参与前缀判定的键名最大长度
+static const NSTimeInterval OKRescanShort = 0.3;  // 二次扫描：补齐稍后加载的键类
+static const NSTimeInterval OKRescanLate = 1.2;   // 三次扫描：兜底
 
 #pragma mark - 运行时小工具
 
@@ -105,7 +115,7 @@ static id hook_suggestions(id self, SEL _cmd) {
     }
     UIColor *color = (keyboard && OKIsDark(keyboard)) ? OKBlack() : OKClear();
     [(UIViewController *)self view].backgroundColor = color;
-    keyboard.backgroundColor = color;
+    if (keyboard) keyboard.backgroundColor = color;
 
     // 原方法返回 id（候选建议数组），必须原样透传，否则调用方拿到野指针直接崩
     return orig_suggestions ? orig_suggestions(self, _cmd) : nil;
@@ -168,7 +178,7 @@ static BOOL OKIsBlurClass(Class c) {
 
 // 子树里是否含 UILabel：含则不清底色，避免把候选文字一起涂黑
 static BOOL OKHasLabel(UIView *v, int depth) {
-    if (depth > 4) return NO;
+    if (depth > OKLabelDepthMax) return NO;
     for (UIView *s in v.subviews) {
         if ([s isKindOfClass:[UILabel class]]) return YES;
         if (OKHasLabel(s, depth + 1)) return YES;
@@ -189,7 +199,7 @@ static NSString *OKKeyName(UIView *v) {
 static BOOL OKIsSpaceKey(UIView *v) {
     NSString *n = OKKeyName(v);
     NSUInteger len = n.length;
-    if (len > 0 && len <= 32) {
+    if (len > 0 && len <= OKNameMaxLen) {
         const char *s = n.UTF8String;
         if (s) {
             char c0 = s[0];
@@ -198,7 +208,7 @@ static BOOL OKIsSpaceKey(UIView *v) {
             if (c0 == 'L' && strncmp(s, "Language", 8) == 0) return YES;
         }
     }
-    return OKIsBlurClass([v class]) && v.frame.size.width >= 100;
+    return OKIsBlurClass([v class]) && v.frame.size.width >= OKSpaceMinWidth;
 }
 
 static BOOL OKNeedsPaint(UIView *v) {
@@ -211,7 +221,7 @@ static BOOL OKNeedsPaint(UIView *v) {
 
 // 一遍后序遍历：清模糊层 + 涂黑，返回是否真的改过
 static BOOL OKPaintDeep(UIView *v, int depth) {
-    if (depth > 6) return NO;
+    if (depth > OKPaintDepthMax) return NO;
     BOOL painted = NO;
     for (UIView *sub in v.subviews) {
         if (OKPaintDeep(sub, depth + 1)) painted = YES;
@@ -329,9 +339,9 @@ __attribute__((constructor)) static void OKEntry(void) {
         }
 
         OKScanKeyClasses();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanShort * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ OKScanKeyClasses(); });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanLate * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ OKScanKeyClasses(); });
     });
 }

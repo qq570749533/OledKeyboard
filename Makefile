@@ -1,4 +1,7 @@
 TARGET = iphone:clang:16.5:15.0
+# Release 构建：关调试、去掉调试符号与探针
+DEBUG = 0
+FINALPACKAGE = 1
 # 只注入系统 UIKit，单切片 arm64e 即可
 ARCHS = arm64e
 
