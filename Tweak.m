@@ -289,21 +289,12 @@ static void OKHookKeyClass(Class c) {
 
 static void OKScanKeyClasses(void) {
     if (!kClsKeyView) return;
+    // 只挂钩基类 UIKBKeyView。
+    // 不再用 objc_getClassList 全量枚举：该 API 会强制 realize 进程内所有未初始化类，
+    // 在 SwiftUI 应用（如 TestFlight）启动早期会提前 realize 元数据尚未就绪的 Swift 类，
+    // 导致空指针崩溃（EXC_BAD_ACCESS KERN_INVALID_ADDRESS at 0x0）。
+    // 子类若自行覆写了 layoutSubviews，由其自身实现负责；基类钩子覆盖未覆写的键视图。
     OKHookKeyClass(kClsKeyView);
-
-    int num = objc_getClassList(NULL, 0);
-    if (num <= 0) return;
-    Class *buf = (Class *)malloc(sizeof(Class) * num);
-    if (!buf) return;
-    num = objc_getClassList(buf, num);
-    for (int i = 0; i < num; i++) {
-        Class c = buf[i];
-        if (CFSetContainsValue(okHookedClasses, (const void *)c)) continue;   // 已挂过直接跳过
-        for (Class s = class_getSuperclass(c); s; s = class_getSuperclass(s)) {
-            if (s == kClsKeyView) { OKHookKeyClass(c); break; }
-        }
-    }
-    free(buf);
 }
 
 #pragma mark - 安装
