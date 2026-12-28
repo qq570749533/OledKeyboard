@@ -1,84 +1,47 @@
 name: Build OledKeyboard
 
-env:
-  HOMEBREW_NO_AUTO_UPDATE: 1
-  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-  THEOS: ${{ github.workspace }}/theos
-
 on:
   push:
   workflow_dispatch:
 
 jobs:
   build:
-    name: Build (intel, 免 brew)
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Environment
+      - name: 安装工具链
         run: |
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
-          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
-          echo "THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes" >> "$HOME/.theosrc"
+          brew install ldid dpkg xz
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+          echo "$HOME/theos/bin" >> $GITHUB_PATH
 
-      - name: Checkout Theos
-        uses: actions/checkout@v4
-        with:
-          repository: theos/theos
-          path: theos
-          submodules: recursive
-
-      - name: Install iOS SDK (iPhoneOS 16.5)
+      - name: 准备 Theos
         run: |
-          set -euo pipefail
-          mkdir -p "$THEOS/sdks"
-          if [ -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
-            echo "iPhoneOS16.5.sdk already present"
-            exit 0
-          fi
-          SDK_STAGE="$(mktemp -d)"
-          trap 'rm -rf "$SDK_STAGE"' EXIT
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$SDK_STAGE/sdks"
-          git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
-          cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
-          ls -1 "$THEOS/sdks"
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/theos-sdks
+          git -C /tmp/theos-sdks sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$HOME/theos/sdks"
+          cp -R /tmp/theos-sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+          ls "$HOME/theos/sdks"
 
-      - name: 编译打包（make stage + pack-deb.sh xz，替代 make package/dpkg-deb）
+      - name: 编译打包
         run: |
-          set -e
-          make clean TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -" || true
-          make all FINALPACKAGE=1 TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
-          make stage FINALPACKAGE=1 TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
-          DEB_SUFFIX=-xz sh scripts/pack-deb.sh
+          make clean || true
+          make package FINALPACKAGE=1
 
-      - name: 解包复验（替代 dpkg-deb -f/-c）
+      - name: 规范签名（SHA256 ad-hoc）
         run: |
-          set -e
-          DEB=$(ls packages/*.deb | head -1)
-          echo "$DEB"
-          ar t "$DEB"
-          rm -rf vrf && mkdir -p vrf/pkg vrf/root vrf/control
-          python3 - "$DEB" vrf/pkg <<'PY'
-          import sys, os
-          data = open(sys.argv[1], 'rb').read()
-          assert data[:8] == b'!<arch>\n'
-          off = 8
-          while off < len(data):
-              hdr = data[off:off+60]
-              name = hdr[0:16].decode().strip().rstrip('/')
-              size = int(hdr[48:58])
-              open(os.path.join(sys.argv[2], name), 'wb').write(data[off+60:off+60+size])
-              off += 60 + size + (size % 2)
-          PY
-          tar -xJf vrf/pkg/control.tar.xz -C vrf/control
-          tar -xJf vrf/pkg/data.tar.xz -C vrf/root
-          grep -E '^(Package|Name|Version|Architecture):' vrf/control/control
-          find vrf/root -type f | sort
-          DYLIB=$(find vrf/root -name '*.dylib' | head -1)
-          lipo -info "$DYLIB"
+          DYLIB=.theos/_/Library/MobileSubstrate/DynamicLibraries/OledKeyboard.dylib
+          codesign -f -s - --digest-algorithm sha256 -i OledKeyboard.dylib "$DYLIB"
           codesign -dv --verbose=2 "$DYLIB" 2>&1 | head -12
+
+      - name: 用 xz -9 重新压缩
+        run: |
+          DEB=$(ls packages/*.deb | head -1)
+          dpkg-deb --root-owner-group -Zxz -z9 -b .theos/_ "${DEB%.deb}-xz.deb"
+          rm -f "$DEB"
+          dpkg-deb -c "${DEB%.deb}-xz.deb"
           ls -la packages/
 
       - name: 取出产物
