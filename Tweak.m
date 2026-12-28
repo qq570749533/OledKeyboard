@@ -87,6 +87,11 @@ static BOOL OKIsDark(UIView *view) {
     return view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
 }
 
+// 底色未变不写：写 backgroundColor 会触发重绘/layout，稳态 layout 时纯浪费。
+static inline void OKSetBgIfChanged(UIView *v, UIColor *color) {
+    if (v.backgroundColor != color) v.backgroundColor = color;
+}
+
 static inline BOOL OKIsBlack(UIColor *c) {
     if (!c) return NO;
     UIColor *black = OKBlack();
@@ -101,7 +106,7 @@ static void (*orig_displayLayer)(id, SEL, id);
 static void hook_displayLayer(id self, SEL _cmd, id arg) {
     if (orig_displayLayer) orig_displayLayer(self, _cmd, arg);
     UIView *v = (UIView *)self;
-    v.backgroundColor = OKIsDark(v) ? OKBlack() : OKClear();
+    OKSetBgIfChanged(v, OKIsDark(v) ? OKBlack() : OKClear());
 }
 
 #pragma mark - 钩子：UIPredictionViewController
@@ -114,8 +119,8 @@ static id hook_suggestions(id self, SEL _cmd) {
         keyboard = ((id (*)(id, SEL))objc_msgSend)((id)kClsUIKeyboard, kSelActiveKeyboard);
     }
     UIColor *color = (keyboard && OKIsDark(keyboard)) ? OKBlack() : OKClear();
-    [(UIViewController *)self view].backgroundColor = color;
-    if (keyboard) keyboard.backgroundColor = color;
+    OKSetBgIfChanged([(UIViewController *)self view], color);
+    if (keyboard) OKSetBgIfChanged(keyboard, color);
 
     // 原方法返回 id（候选建议数组），必须原样透传，否则调用方拿到野指针直接崩
     return orig_suggestions ? orig_suggestions(self, _cmd) : nil;
@@ -128,34 +133,56 @@ static void (*orig_dockLayout)(id, SEL);
 static void hook_dockLayout(id self, SEL _cmd) {
     if (orig_dockLayout) orig_dockLayout(self, _cmd);
     UIView *v = (UIView *)self;
-    v.backgroundColor = OKIsDark(v) ? OKBlack() : OKClear();
+    OKSetBgIfChanged(v, OKIsDark(v) ? OKBlack() : OKClear());
 }
 
 #pragma mark - 钩子：UIInputView（只管表情搜索面板 / 自动填充面板）
 
 static void (*orig_inputLayout)(id, SEL);
 
+static CFMutableDictionaryRef okInputMemo = NULL;
+
 static void hook_inputLayout(id self, SEL _cmd) {
     if (orig_inputLayout) orig_inputLayout(self, _cmd);
     UIView *v = (UIView *)self;
     Class c = [v class];
-    BOOL hit = (kClsEmojiSearchInputView && [c isSubclassOfClass:kClsEmojiSearchInputView]) ||
-               (kClsAutoFillInputView    && [c isSubclassOfClass:kClsAutoFillInputView]);
-    if (hit) v.backgroundColor = OKIsDark(v) ? OKBlack() : OKClear();
+    // 子类判定按 Class 指针记忆（类层级不变），免每次 layout 走超类链。
+    if (!okInputMemo) okInputMemo = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    const void *slot = CFDictionaryGetValue(okInputMemo, (const void *)c);
+    BOOL hit;
+    if (slot) {
+        hit = slot == (const void *)1;
+    } else {
+        hit = (kClsEmojiSearchInputView && [c isSubclassOfClass:kClsEmojiSearchInputView]) ||
+              (kClsAutoFillInputView    && [c isSubclassOfClass:kClsAutoFillInputView]);
+        CFDictionarySetValue(okInputMemo, (const void *)c, hit ? (const void *)1 : (const void *)2);
+    }
+    if (hit) OKSetBgIfChanged(v, OKIsDark(v) ? OKBlack() : OKClear());
 }
 
 #pragma mark - 钩子：UIKBVisualEffectView（原插件去模糊背景）
 
 static void (*orig_effectLayout)(id, SEL);
 
+static char kEffectSigKey;
+
 static void hook_effectLayout(id self, SEL _cmd) {
     if (orig_effectLayout) orig_effectLayout(self, _cmd);
     UIView *v = (UIView *)self;
     if (!OKIsDark(v)) return;
-    if ([v respondsToSelector:kSelEffects]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
+    // setBackgroundEffects:nil 每轮 layout 都发；外观(trait)与尺寸未变时跳过，
+    // 外观切换/键盘类型变化改变尺寸或 trait 后自动重做。
+    // 签名以整数冒充指针存关联对象（只比相等、从不解引用），免每轮 layout 分配 NSNumber。
+    uintptr_t sig = (uintptr_t)v.traitCollection.userInterfaceStyle * 1000003u +
+                    (uintptr_t)(v.bounds.size.width * 2) * 1009u +
+                    (uintptr_t)(v.bounds.size.height * 2) + 1;
+    if (objc_getAssociatedObject(v, &kEffectSigKey) != (id)sig) {
+        objc_setAssociatedObject(v, &kEffectSigKey, (id)sig, OBJC_ASSOCIATION_ASSIGN);
+        if ([v respondsToSelector:kSelEffects]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
+        }
     }
-    v.backgroundColor = OKBlack();
+    OKSetBgIfChanged(v, OKBlack());
 }
 
 #pragma mark - 空格键修复：类判定记忆
@@ -238,11 +265,37 @@ static BOOL OKPaintDeep(UIView *v, int depth) {
 }
 
 static char kRepassKey;      // 同一只键只补刷一次
+static char kSpaceNameKey;   // 空格键判定签名：键名对象（比指针）+ 宽体桶/类打包值
+static char kSpaceSigKey;
+static char kSpaceVerdictKey;
 static BOOL okBusy = NO;     // 防重入：改底色会触发新一轮 layout
+
+// 每键每次 layout 的完整判定（key/name msgSend + UTF8 前缀 + dark + 子树）
+// 改为签名缓存：键名对象指针、宽体桶（>=100pt）、类三者未变时复用上次结论。
+// 非空格键（绝大多数）命中缓存后直接返回，不再查 dark/子树；空格键仍每轮
+// 查 dark + OKNeedsPaint，保证系统回写底色/外观切换时能及时重涂。
+// 键被复用为别的键时键名对象通常换新指针，签名失效自动重判；若系统原地
+// 改同一 NSString 内容（极罕见），最迟在下次换键/改尺寸时纠正。
+static BOOL OKIsSpaceKeyCached(UIView *v) {
+    NSString *name = OKKeyName(v);
+    BOOL wide = v.frame.size.width >= OKSpaceMinWidth;
+    uintptr_t packed = ((uintptr_t)[v class] >> 4) ^ (wide ? 1 : 0);
+    id sig = objc_getAssociatedObject(v, &kSpaceSigKey);
+    if (sig && objc_getAssociatedObject(v, &kSpaceNameKey) == name &&
+        [sig unsignedLongLongValue] == (unsigned long long)packed) {
+        return [objc_getAssociatedObject(v, &kSpaceVerdictKey) boolValue];
+    }
+    BOOL verdict = OKIsSpaceKey(v);
+    // 保留键名对象防指针复用误判（旧对象释放后新对象落在同地址）。
+    objc_setAssociatedObject(v, &kSpaceNameKey, name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, &kSpaceSigKey, @(packed), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, &kSpaceVerdictKey, @(verdict), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return verdict;
+}
 
 static void OKApply(UIView *v) {
     if (!v || okBusy) return;
-    if (!OKIsSpaceKey(v)) return;
+    if (!OKIsSpaceKeyCached(v)) return;
     if (!OKIsDark(v)) return;
     if (!OKNeedsPaint(v)) return;
 
