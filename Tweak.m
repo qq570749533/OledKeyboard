@@ -56,20 +56,25 @@ static Class kClsUIKeyboard, kClsEmojiSearchInputView, kClsAutoFillInputView, kC
 static BOOL kResolved = NO;
 
 static void OKResolveSymbols(void) {
-    if (kResolved) return;
-    kResolved = YES;
+    if (!kResolved) {
+        kResolved = YES;
+        kSelDark                 = NSSelectorFromString(@"_mapkit_isDarkModeEnabled");
+        kSelVCForAncestor        = NSSelectorFromString(@"_viewControllerForAncestor");
+        kSelActiveKeyboard       = NSSelectorFromString(@"activeKeyboard");
+        kSelEffects              = NSSelectorFromString(@"setBackgroundEffects:");
+        kSelKey                  = NSSelectorFromString(@"key");
+        kSelName                 = NSSelectorFromString(@"name");
+    }
+    // 类未加载时不永久记 nil：每次补装重试未命中的类
+    if (!kClsUIKeyboard)           kClsUIKeyboard           = NSClassFromString(@"UIKeyboard");
+    if (!kClsKeyView)              kClsKeyView              = NSClassFromString(@"UIKBKeyView");
+    if (!kClsEmojiSearchInputView) kClsEmojiSearchInputView = NSClassFromString(@"TUIEmojiSearchInputView");
+    if (!kClsAutoFillInputView)    kClsAutoFillInputView    = NSClassFromString(@"_SFAutoFillInputView");
+}
 
-    kSelDark                 = NSSelectorFromString(@"_mapkit_isDarkModeEnabled");
-    kSelVCForAncestor        = NSSelectorFromString(@"_viewControllerForAncestor");
-    kSelActiveKeyboard       = NSSelectorFromString(@"activeKeyboard");
-    kSelEffects              = NSSelectorFromString(@"setBackgroundEffects:");
-    kSelKey                  = NSSelectorFromString(@"key");
-    kSelName                 = NSSelectorFromString(@"name");
-
-    kClsUIKeyboard           = NSClassFromString(@"UIKeyboard");
-    kClsKeyView              = NSClassFromString(@"UIKBKeyView");
-    kClsEmojiSearchInputView = NSClassFromString(@"TUIEmojiSearchInputView");
-    kClsAutoFillInputView    = NSClassFromString(@"_SFAutoFillInputView");
+// 写前比较：同色不写，避免无条件写触发失效/重排（black/clear 均为单例）
+static inline void OKSetBG(UIView *v, UIColor *color) {
+    if (v.backgroundColor != color) v.backgroundColor = color;
 }
 
 static inline UIColor *OKBlack(void) { return [UIColor blackColor]; }
@@ -101,7 +106,7 @@ static void (*orig_displayLayer)(id, SEL, id);
 static void hook_displayLayer(id self, SEL _cmd, id arg) {
     if (orig_displayLayer) orig_displayLayer(self, _cmd, arg);
     UIView *v = (UIView *)self;
-    v.backgroundColor = OKIsDark(v) ? OKBlack() : OKClear();
+    OKSetBG(v, OKIsDark(v) ? OKBlack() : OKClear());
 }
 
 #pragma mark - 钩子：UIPredictionViewController
@@ -114,8 +119,8 @@ static id hook_suggestions(id self, SEL _cmd) {
         keyboard = ((id (*)(id, SEL))objc_msgSend)((id)kClsUIKeyboard, kSelActiveKeyboard);
     }
     UIColor *color = (keyboard && OKIsDark(keyboard)) ? OKBlack() : OKClear();
-    [(UIViewController *)self view].backgroundColor = color;
-    if (keyboard) keyboard.backgroundColor = color;
+    OKSetBG([(UIViewController *)self view], color);
+    if (keyboard) OKSetBG(keyboard, color);
 
     // 原方法返回 id（候选建议数组），必须原样透传，否则调用方拿到野指针直接崩
     return orig_suggestions ? orig_suggestions(self, _cmd) : nil;
@@ -128,7 +133,7 @@ static void (*orig_dockLayout)(id, SEL);
 static void hook_dockLayout(id self, SEL _cmd) {
     if (orig_dockLayout) orig_dockLayout(self, _cmd);
     UIView *v = (UIView *)self;
-    v.backgroundColor = OKIsDark(v) ? OKBlack() : OKClear();
+    OKSetBG(v, OKIsDark(v) ? OKBlack() : OKClear());
 }
 
 #pragma mark - 钩子：UIInputView（只管表情搜索面板 / 自动填充面板）
@@ -141,21 +146,25 @@ static void hook_inputLayout(id self, SEL _cmd) {
     Class c = [v class];
     BOOL hit = (kClsEmojiSearchInputView && [c isSubclassOfClass:kClsEmojiSearchInputView]) ||
                (kClsAutoFillInputView    && [c isSubclassOfClass:kClsAutoFillInputView]);
-    if (hit) v.backgroundColor = OKIsDark(v) ? OKBlack() : OKClear();
+    if (hit) OKSetBG(v, OKIsDark(v) ? OKBlack() : OKClear());
 }
 
 #pragma mark - 钩子：UIKBVisualEffectView（原插件去模糊背景）
 
 static void (*orig_effectLayout)(id, SEL);
 
+static char kEffectsClearedKey;
+
 static void hook_effectLayout(id self, SEL _cmd) {
     if (orig_effectLayout) orig_effectLayout(self, _cmd);
     UIView *v = (UIView *)self;
     if (!OKIsDark(v)) return;
-    if ([v respondsToSelector:kSelEffects]) {
+    if (!objc_getAssociatedObject(v, &kEffectsClearedKey) &&
+        [v respondsToSelector:kSelEffects]) {
         ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
+        objc_setAssociatedObject(v, &kEffectsClearedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    v.backgroundColor = OKBlack();
+    OKSetBG(v, OKBlack());
 }
 
 #pragma mark - 空格键修复：类判定记忆
@@ -186,29 +195,45 @@ static BOOL OKHasLabel(UIView *v, int depth) {
     return NO;
 }
 
-static NSString *OKKeyName(UIView *v) {
-    if (![v respondsToSelector:kSelKey]) return nil;
-    id tree = OKSend(v, kSelKey);
+static id OKKeyTree(UIView *v) {
+    return [v respondsToSelector:kSelKey] ? OKSend(v, kSelKey) : nil;
+}
+
+static NSString *OKKeyNameOfTree(id tree) {
     if (!tree || ![tree respondsToSelector:kSelName]) return nil;
     id n = OKSend(tree, kSelName);
     return [n isKindOfClass:[NSString class]] ? (NSString *)n : nil;
 }
 
+static char kSpaceCacheKey;  // @[treePtr, result, width]，键树指针未变复用结论
+
 // 空格 / 语言键：键名以 Space、International、Language 开头，
 // 或本身是宽体模糊键（26 键底部那片米色就是它）
 static BOOL OKIsSpaceKey(UIView *v) {
-    NSString *n = OKKeyName(v);
+    id tree = OKKeyTree(v);
+    CGFloat width = v.frame.size.width;
+    NSArray *cache = objc_getAssociatedObject(v, &kSpaceCacheKey);
+    if (cache && [cache[0] pointerValue] == (__bridge void *)tree &&
+        [cache[2] doubleValue] == width) {
+        return [cache[1] boolValue];
+    }
+    BOOL result = NO;
+    NSString *n = OKKeyNameOfTree(tree);
     NSUInteger len = n.length;
     if (len > 0 && len <= OKNameMaxLen) {
         const char *s = n.UTF8String;
         if (s) {
             char c0 = s[0];
-            if (c0 == 'S' && strncmp(s, "Space", 5) == 0) return YES;
-            if (c0 == 'I' && strncmp(s, "International", 13) == 0) return YES;
-            if (c0 == 'L' && strncmp(s, "Language", 8) == 0) return YES;
+            if ((c0 == 'S' && strncmp(s, "Space", 5) == 0) ||
+                (c0 == 'I' && strncmp(s, "International", 13) == 0) ||
+                (c0 == 'L' && strncmp(s, "Language", 8) == 0)) result = YES;
         }
     }
-    return OKIsBlurClass([v class]) && v.frame.size.width >= OKSpaceMinWidth;
+    if (!result) result = OKIsBlurClass([v class]) && width >= OKSpaceMinWidth;
+    objc_setAssociatedObject(v, &kSpaceCacheKey,
+        @[[NSValue valueWithPointer:(__bridge void *)tree], @(result), @(width)],
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return result;
 }
 
 static BOOL OKNeedsPaint(UIView *v) {
@@ -227,11 +252,11 @@ static BOOL OKPaintDeep(UIView *v, int depth) {
         if (OKPaintDeep(sub, depth + 1)) painted = YES;
     }
     if (!OKIsBlurClass([v class])) return painted;
-    if ([v respondsToSelector:kSelEffects]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
-    }
     if (!OKIsBlack(v.backgroundColor) && !OKHasLabel(v, 0)) {
-        v.backgroundColor = OKBlack();
+        if ([v respondsToSelector:kSelEffects]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(v, kSelEffects, nil);
+        }
+        OKSetBG(v, OKBlack());
         painted = YES;
     }
     return painted;
@@ -247,8 +272,7 @@ static void OKApply(UIView *v) {
     if (!OKNeedsPaint(v)) return;
 
     okBusy = YES;
-    OKPaintDeep(v, 0);
-    okBusy = NO;
+    @try { OKPaintDeep(v, 0); } @finally { okBusy = NO; }
 
     // 键类可能在本轮 runloop 稍后把底色写回去，异步补刷一次即可
     if (!objc_getAssociatedObject(v, &kRepassKey)) {
@@ -299,40 +323,58 @@ static void OKScanKeyClasses(void) {
 
 #pragma mark - 安装
 
-__attribute__((constructor)) static void OKEntry(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        OKResolveSymbols();
+static BOOL okInstalledDisplay, okInstalledPred, okInstalledDock, okInstalledInput, okInstalledEffect;
 
-        Class pred   = NSClassFromString(@"UIPredictionViewController");
-        Class dock   = NSClassFromString(@"UIKeyboardDockView");
-        Class input  = NSClassFromString(@"UIInputView");
-        Class effect = NSClassFromString(@"UIKBVisualEffectView");
-
-        if (kClsUIKeyboard) {
-            orig_displayLayer = (void (*)(id, SEL, id))
-                OKSwapOwn(kClsUIKeyboard, sel_registerName("displayLayer:"), (IMP)hook_displayLayer);
-        }
+static void OKInstallHooks(void) {
+    OKResolveSymbols();
+    if (!okInstalledDisplay && kClsUIKeyboard) {
+        orig_displayLayer = (void (*)(id, SEL, id))
+            OKSwapOwn(kClsUIKeyboard, sel_registerName("displayLayer:"), (IMP)hook_displayLayer);
+        okInstalledDisplay = orig_displayLayer != NULL;
+    }
+    if (!okInstalledPred) {
+        Class pred = NSClassFromString(@"UIPredictionViewController");
         if (pred) {
             orig_suggestions = (id (*)(id, SEL))
                 OKSwapOwn(pred, sel_registerName("_currentTextSuggestions"), (IMP)hook_suggestions);
+            okInstalledPred = orig_suggestions != NULL;
         }
+    }
+    if (!okInstalledDock) {
+        Class dock = NSClassFromString(@"UIKeyboardDockView");
         if (dock) {
             orig_dockLayout = (void (*)(id, SEL))
                 OKSwapOwn(dock, @selector(layoutSubviews), (IMP)hook_dockLayout);
+            okInstalledDock = orig_dockLayout != NULL;
         }
+    }
+    if (!okInstalledInput) {
+        Class input = NSClassFromString(@"UIInputView");
         if (input) {
             orig_inputLayout = (void (*)(id, SEL))
                 OKSwapOwn(input, @selector(layoutSubviews), (IMP)hook_inputLayout);
+            okInstalledInput = orig_inputLayout != NULL;
         }
+    }
+    if (!okInstalledEffect) {
+        Class effect = NSClassFromString(@"UIKBVisualEffectView");
         if (effect) {
             orig_effectLayout = (void (*)(id, SEL))
                 OKSwapOwn(effect, @selector(layoutSubviews), (IMP)hook_effectLayout);
+            okInstalledEffect = orig_effectLayout != NULL;
         }
+    }
+    OKScanKeyClasses();
+}
 
-        OKScanKeyClasses();
+__attribute__((constructor)) static void OKEntry(void) {
+    // 注入面为全部 UIKit 进程（键盘在进程内渲染，无法只注入 SpringBoard）：
+    // constructor 只排队到主队列，钩子等键盘相关类出现后才装，装不上有限重试。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        OKInstallHooks();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanShort * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ OKScanKeyClasses(); });
+                       dispatch_get_main_queue(), ^{ OKInstallHooks(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(OKRescanLate * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ OKScanKeyClasses(); });
+                       dispatch_get_main_queue(), ^{ OKInstallHooks(); });
     });
 }

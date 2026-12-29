@@ -7,7 +7,7 @@
 - `Tweak.m` — 修复后的完整源码（纯 Objective-C，单一 dylib；主体 5 个钩子 + 空格键修复已合并在这一个文件里）。
 - `Makefile` — Theos 打包配置，单切片 arm64e。
 - `control` — 包元数据（`com.dvntm.oledkeyboards`，与原包 `com.dvntm.oledkeyboard` 冲突互斥）。
-- `OledKeyboard.plist` — 注入 Filter，目标进程 `com.apple.UIKit`。
+- `OledKeyboard.plist` — 注入 Filter，目标进程 `com.apple.UIKit`。**注入面说明**：键盘在各 App 进程内渲染，无法只注入 SpringBoard，故注入全部 UIKit 进程；constructor 只排队，钩子等键盘类出现后才装、装不上有限重试，不用键盘的 App 只付一次排队成本。介意全进程注入者勿装。
 - `upstream/` — 上游原始 `Tweak.x` 与原始 control，仅作对照，不参与编译。
 - `.github/workflows/build.yml` — macOS runner 编译打包流程（可选）。
 
