@@ -53,7 +53,7 @@ jobs:
       - name: 组装 staging 并重签
         run: |
           set -euo pipefail
-          DYLIB=$(find .theos/obj -name 'OledKeyboard.dylib' | head -1)
+          DYLIB=$(find .theos/obj -name 'OledKeyboard.dylib' -not -path '*.dSYM/*' | head -1)
           [ -n "$DYLIB" ]
           echo "DYLIB=$DYLIB"
           lipo -info "$DYLIB"
@@ -82,10 +82,17 @@ jobs:
           assert members['debian-binary'].strip()==b'2.0'
           ctl=tarfile.open(fileobj=io.BytesIO(members['control.tar.xz'])).extractfile('./control').read().decode()
           print(ctl)
-          assert 'Version: 0.0.5' in ctl and 'iphoneos-arm64e' in ctl
+          assert 'Version: 0.0.6' in ctl and 'iphoneos-arm64e' in ctl
           names=tarfile.open(fileobj=io.BytesIO(members['data.tar.xz'])).getnames()
           print(names)
           assert any(n.endswith('OledKeyboard.dylib') for n in names)
+          import struct
+          tf=tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']))
+          d=[tf.extractfile(m).read() for m in tf.getmembers() if m.name.endswith('OledKeyboard.dylib')][0]
+          ft=struct.unpack('<I',d[12:16])[0]
+          print('dylib bytes',len(d),'filetype',ft)
+          assert ft==6, 'not a real dylib (dSYM picked?)'
+          assert b'__DWARF' not in d and b'UIKeyboard' in d
           assert any(n.endswith('OledKeyboard.plist') for n in names)
           assert not any('var/jb' in n for n in names)
           print('deb OK')
