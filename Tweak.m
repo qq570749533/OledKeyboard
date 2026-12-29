@@ -247,8 +247,12 @@ static void OKApply(UIView *v) {
     if (!OKNeedsPaint(v)) return;
 
     okBusy = YES;
-    OKPaintDeep(v, 0);
-    okBusy = NO;
+    @try {
+        OKPaintDeep(v, 0);
+    } @finally {
+        // 遍历中抛异常也不能把防重入标志留在 YES，否则插件永久失效
+        okBusy = NO;
+    }
 
     // 键类可能在本轮 runloop 稍后把底色写回去，异步补刷一次即可
     if (!objc_getAssociatedObject(v, &kRepassKey)) {
