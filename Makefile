@@ -16,8 +16,7 @@ TWEAK_NAME = OledKeyboard
 
 OledKeyboard_FILES = Tweak.m
 # ARC + 允许 iOS 15 起标记 deprecated 的老 API（运行时依然有效，Theos 默认 -Werror 会当错误）
-OledKeyboard_CFLAGS = -Os -fobjc-arc -Wno-deprecated-declarations
-OledKeyboard_LDFLAGS = -dead_strip
+OledKeyboard_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

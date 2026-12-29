@@ -4,9 +4,9 @@ Description: 深色模式下键盘背景显示为纯黑
 Maintainer: dvntm
 Author: dvntm
 Section: Bootstrap
-Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 15.0)
+Depends: mobilesubstrate (>= 0.9.5000)
 Architecture: iphoneos-arm64e
-Version: 0.0.5
+Version: 0.0.4
 Conflicts: com.dvntm.oledkeyboard
 icon: https://TrollStoreX.Github.io/sileodepiction/OledKeyboard/icon.png
 SileoDepiction: https://TrollStoreX.Github.io/sileodepiction/OledKeyboard/js.json
