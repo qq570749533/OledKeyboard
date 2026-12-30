@@ -1,5 +1,17 @@
 # OledKeyboard 深色纯黑键盘
 
+OledKeyboard 深色纯黑键盘：深色模式下系统键盘背景显示为纯黑（thin arm64e / RootHide）
+
+## 基本信息
+
+- 包名：`com.dvntm.oledkeyboards`
+- 当前版本：`0.0.6`
+- 架构：`iphoneos-arm64e`
+- 依赖：`mobilesubstrate (>= 0.9.5000)`
+- 构建：GitHub Actions，Intel 免 brew（macos-15-intel）
+
+## 详细说明
+
 深色模式下把系统键盘背景刷成纯黑（OLED 纯黑），并补齐底部空格 / 语言键、表情搜索面板、自动填充面板、预测栏、Dock 与模糊层的配色处理。
 
 ## 工程结构
